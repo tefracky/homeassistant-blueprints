@@ -8,8 +8,22 @@ blueprint:
     persistente Benachrichtigung in Home Assistant. Wird vom Automation-Blueprint
     `notifications.yaml` und von vielen weiteren Automationen als `script.benachrichtigung_senden` aufgerufen.
 
-    Die Geräte werden **im Blueprint** gepflegt (Standard- und Arbeitsgeräte), beim Aufruf kann über
-    das Feld `notify_devices` eine eigene Geräteliste übergeben werden.
+    Die Geräte werden **zentral in `script.benachrichtigung_gerateliste`** gepflegt (Listen `standard`
+    und `arbeit`). Die Blueprint-Inputs sind nur noch Reserve. Beim Aufruf kann über das Feld
+    `notify_devices` eine eigene Geräteliste übergeben werden.
+
+    ## **Version 2.2**
+
+    - 🧭 **Geräteliste zentral**
+      - Ohne `notify_devices` holt das Skript die Listen `standard` (+ `arbeit` bei `send_to_work`) aus
+        `script.benachrichtigung_gerateliste`. Geräteänderungen werden damit nur noch an einer Stelle gepflegt.
+      - Die Inputs `default_devices` / `work_devices` greifen nur noch, wenn die zentrale Liste nicht lieferbar
+        oder leer ist.
+
+    - 🛡️ **Unbekannte Geräte-IDs**
+      - Gelöschte oder neu angelegte Geräte (z. B. nach einem Handywechsel) werden herausgefiltert, statt
+        `notify.mobile_app_none` aufzurufen. Dazu erscheint eine persistente Meldung
+        (`benachrichtigung_geraete_unbekannt`) mit den betroffenen IDs.
 
     ## **Version 2.1**
 
@@ -47,8 +61,9 @@ blueprint:
         default_devices:
           name: Standardgeräte
           description: >
-            Mobile-App-Geräte, die eine Benachrichtigung erhalten, wenn beim Aufruf keine eigene
-            Geräteliste (`notify_devices`) übergeben wird.
+            Reserve: Mobile-App-Geräte, die eine Benachrichtigung erhalten, wenn beim Aufruf keine eigene
+            Geräteliste (`notify_devices`) übergeben wird und die zentrale Liste
+            (`script.benachrichtigung_gerateliste`) nicht lieferbar oder leer ist.
           default: []
           selector:
             device:
@@ -58,7 +73,8 @@ blueprint:
         work_devices:
           name: Arbeitsgeräte
           description: >
-            Zusätzliche Geräte, die bei `send_to_work: true` an die Standardgeräte angehängt werden.
+            Reserve: Zusätzliche Geräte, die bei `send_to_work: true` an die Standardgeräte angehängt werden,
+            wenn die zentrale Liste (`script.benachrichtigung_gerateliste`) nicht lieferbar oder leer ist.
           default: []
           selector:
             device:
@@ -257,6 +273,15 @@ sequence:
   - variables:
       bp_default_devices: !input default_devices
       bp_work_devices: !input work_devices
+  - alias: Zentrale Geräteliste holen (nur ohne eigene notify_devices)
+    if:
+      - condition: template
+        value_template: "{{ not (notify_devices | default([])) }}"
+    then:
+      - alias: script.benachrichtigung_gerateliste aufrufen
+        action: script.benachrichtigung_gerateliste
+        continue_on_error: true
+        response_variable: zentrale_liste
   - variables:
       notify_chronometer: "{{ notify_chronometer | default('aus') }}"
       notify_chronometer_duration: "{{ notify_chronometer_duration | default(0) }}"
@@ -334,19 +359,43 @@ sequence:
           {% set message.data = message.data | combine({'color': '#%02x%02x%02x' | format(notify_icon_color[0] | int(0), notify_icon_color[1] | int(0), notify_icon_color[2] | int(0))}) %}
         {% endif %}
         {{ message.data }}
-      # Eigene Liste beim Aufruf > Standardgeräte (+ Arbeitsgeräte bei send_to_work)
-      notify_devices: |-
-        {% set gegeben = notify_devices | default([]) %}{% if gegeben %}
+      # Eigene Liste beim Aufruf > zentrale Liste (standard, + arbeit bei send_to_work) > Blueprint-Inputs
+      notify_devices_kandidaten: |-
+        {% set gegeben = notify_devices | default([]) %}
+        {% set z = zentrale_liste | default({}) %}
+        {% if gegeben %}
           {{ [gegeben] if gegeben is string else gegeben | list }}
         {% else %}
-        {% set base = bp_default_devices | list %}
-
-        {% if send_to_work %}
-          {{ base + (bp_work_devices | list) }}
-        {% else %}
-          {{ base }}
+          {% set std = (z.standard | default([])) if (z.standard | default([]) | length) > 0 else (bp_default_devices | list) %}
+          {% set arb = (z.arbeit | default([])) if (z.arbeit | default([]) | length) > 0 else (bp_work_devices | list) %}
+          {{ ((std + arb) if send_to_work else std) | unique | list }}
         {% endif %}
-        {% endif %}
+      # Nur Geräte, die es noch gibt (sonst entsteht notify.mobile_app_none)
+      notify_devices: |-
+        {% set ns = namespace(ok=[]) %}
+        {% for d in notify_devices_kandidaten %}
+          {% if device_attr(d, 'name') %}{% set ns.ok = ns.ok + [d] %}{% endif %}
+        {% endfor %}
+        {{ ns.ok }}
+      notify_devices_unbekannt: |-
+        {% set ns = namespace(bad=[]) %}
+        {% for d in notify_devices_kandidaten %}
+          {% if not device_attr(d, 'name') %}{% set ns.bad = ns.bad + [d] %}{% endif %}
+        {% endfor %}
+        {{ ns.bad }}
+  - alias: Warnung bei unbekannten Geräte-IDs
+    if:
+      - condition: template
+        value_template: "{{ notify_devices_unbekannt | length > 0 }}"
+    then:
+      - alias: Persistente Warnmeldung
+        action: persistent_notification.create
+        data:
+          title: "Benachrichtigungen: unbekannte Geräte-IDs"
+          message: >-
+            Diese Geräte-IDs gibt es nicht mehr und wurden übersprungen: {{ notify_devices_unbekannt | join(', ') }}.
+            Bitte script.benachrichtigung_gerateliste (und ggf. die Eingaben am Skript) anpassen.
+          notification_id: benachrichtigung_geraete_unbekannt
   - alias: Persistente Benachrichtigung (abschaltbar)
     if:
       - condition: template
