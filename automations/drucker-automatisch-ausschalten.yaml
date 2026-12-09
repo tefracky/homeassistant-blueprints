@@ -4,7 +4,7 @@ blueprint:
   description: >
     # 🖨️ Drucker automatisch ausschalten
 
-    **Version 1.1**
+    **Version 1.2**
 
 
     Für Moonraker-Drucker (Sensor „Current Print State“) an einer schaltbaren
@@ -30,6 +30,13 @@ blueprint:
 
     **Absicherung:** Alle 15 Minuten wird derselbe Zustand noch einmal geprüft,
     weil Reloads den `for`-Timer des Standby-Triggers löschen.
+
+
+    **Drucker aus beim HA-Start (v1.2, 09.12.2026):** Ist der Drucker beim Start
+    von Home Assistant aus, existiert der Sensor noch gar nicht (die
+    Moonraker-Integration lädt erst, wenn der Drucker wieder erreichbar ist).
+    Die 15-Minuten-Prüfung wertet dann die Bedingungen nicht mehr aus, statt
+    alle 15 Minuten „unknown entity“ ins Log zu schreiben.
   domain: automation
   homeassistant:
     min_version: 2024.10.0
@@ -81,6 +88,9 @@ blueprint:
           mode: box
 
 mode: single
+
+variables:
+  print_state_sensor_id: !input print_state_sensor
 
 triggers:
   - alias: "Sensor: Druck abgeschlossen"
@@ -197,6 +207,9 @@ actions:
           - condition: state
             entity_id: !input status_helper
             state: Abgeschlossen
+          - alias: "Sensor existiert (fehlt, solange der Drucker beim HA-Start aus war)"
+            condition: template
+            value_template: "{{ states[print_state_sensor_id] is not none }}"
           - alias: "Sensor lange im Standby ODER lange nicht erreichbar"
             condition: or
             conditions:
