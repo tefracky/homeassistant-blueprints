@@ -28,6 +28,12 @@ blueprint:
       - 🏠 **Zurück zur Ladestation schicken**
     - Statusmeldungen erscheinen automatisch, z. B. wenn der Sauger startet, pausiert oder zurückkehrt.
 
+    🔁 **Erinnerung, solange nicht gesaugt (v1.1):**
+
+    - Optionaler Merker (`input_boolean`): geht beim Zeitplan an und aus, sobald der Sauger reinigt
+      (egal ob per Knopf, App oder Dashboard) oder jemand „Heute nicht“ tippt. Taugt auch fürs Dashboard.
+    - Solange der Merker an ist, kommt zu den gewählten vollen Stunden erneut die Start-Meldung.
+
 
     🛠 **Voraussetzungen:**
 
@@ -64,6 +70,23 @@ blueprint:
       description: "Der Tag, der für Benachrichtigungen verwendet wird (z. B. 'roborock_unten' oder 'roborock_oben')."
       selector:
         text:
+    pending_helper:
+      name: Merker „Saugen offen“ (optional)
+      description: >
+        input_boolean, der anzeigt, dass der Zeitplan ausgelöst hat, aber noch nicht gesaugt wurde.
+        Leer lassen = keine Erinnerungen.
+      default: ""
+      selector:
+        entity:
+          domain: input_boolean
+    reminder_hours:
+      name: Erinnerungs-Uhrzeiten
+      description: Zu diesen vollen Stunden wird erneut erinnert, solange der Merker an ist.
+      default: ["9", "11", "13", "15", "17", "19", "21"]
+      selector:
+        select:
+          multiple: true
+          options: ["6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"]
 
   domain: automation
 
@@ -75,6 +98,8 @@ variables:
   vacuum_friendly_name: "{{ state_attr(vacuum_entity_id, 'friendly_name') }}"
   trigger_button: !input trigger_button
   notify_tag: !input notify_tag
+  pending_helper: !input pending_helper
+  reminder_hours: !input reminder_hours
   suction_mode: >
     {% set result = state_attr(vacuum_entity_id, 'fan_speed') %}
     {% if trigger.entity_id is defined and trigger.entity_id.startswith("input_button.") and "_starten_" in trigger.entity_id %}
@@ -95,6 +120,11 @@ variables:
     {{ suction_mapping.get(suction_mode, "Ungültig (" ~ suction_mode ~ ")") }}
 
 triggers:
+  - alias: "Erinnerung: jede volle Stunde prüfen"
+    trigger: time_pattern
+    minutes: 0
+    id: reminder
+
   - alias: "Scheduler: Zeitplan ausgelöst"
     trigger: state
     entity_id: !input trigger_button
@@ -168,6 +198,14 @@ action:
                       entity_id: "{{ vacuum_entity_id }}"
                     alias: "Staubsauger im Urlaubsmodus direkt starten"
             default:
+              - alias: "Merker 'Saugen offen' setzen"
+                if:
+                  - condition: template
+                    value_template: "{{ pending_helper != '' }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: "{{ pending_helper }}"
               - alias: "FALL 1.2: Urlaubsmodus ist AUS (Standard) - Eine Benachrichtigung wird gesendet, um den Start zu bestätigen."
                 service: script.benachrichtigung_senden
                 data:
@@ -184,6 +222,49 @@ action:
                   additional_message_actions:
                     - action: "{{ 'start' + states('input_text.benachrichtigung_action_tag_separator') + notify_tag }}"
                       title: "Start"
+                    - action: "{{ 'skip' + states('input_text.benachrichtigung_action_tag_separator') + notify_tag }}"
+                      title: "Heute nicht"
+
+      - alias: "AKTION 1b: Erinnerung, solange noch nicht gesaugt"
+        conditions:
+          - condition: trigger
+            id: reminder
+          - alias: "Merker vorhanden und an, passende Stunde"
+            condition: template
+            value_template: >
+              {{ pending_helper != '' and is_state(pending_helper, 'on')
+                 and (now().hour | string) in reminder_hours }}
+          - condition: state
+            entity_id: input_boolean.urlaub
+            state: "off"
+          - alias: "Sauger ist nicht gerade unterwegs"
+            condition: not
+            conditions:
+              - condition: state
+                entity_id: !input vacuum_entity_id
+                state:
+                  - cleaning
+                  - returning
+        sequence:
+          - service: script.benachrichtigung_senden
+            data:
+              notify_title: "{{ vacuum_friendly_name }}: noch nicht gesaugt"
+              notify_message: >
+                {%- set seit = states[pending_helper].last_changed | as_local -%}
+                Saugen steht seit {{ seit.strftime('%H:%M' if seit.date() == now().date() else '%d.%m. %H:%M') }} an.
+                Tippe auf 'Start' (Modus '{{ suction_mode_name }}') oder 'Heute nicht'.
+              notify_tag: "{{ notify_tag }}"
+              notify_data:
+                - high_priority
+                - sticky
+              send_car: false
+              action_button_delete: "Löschen"
+              additional_message_actions:
+                - action: "{{ 'start' + states('input_text.benachrichtigung_action_tag_separator') + notify_tag }}"
+                  title: "Start"
+                - action: "{{ 'skip' + states('input_text.benachrichtigung_action_tag_separator') + notify_tag }}"
+                  title: "Heute nicht"
+            alias: "Erinnerung senden"
 
       - alias: "AKTION 2: Auf eine Benachrichtigungsaktion reagieren"
         conditions:
@@ -214,6 +295,22 @@ action:
                     alias: "Staubsauger starten"
               - conditions:
                   - condition: template
+                    value_template: "{{ action == 'skip' }}"
+                sequence:
+                  - alias: "Merker 'Saugen offen' zurücksetzen"
+                    if:
+                      - condition: template
+                        value_template: "{{ pending_helper != '' }}"
+                    then:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: "{{ pending_helper }}"
+                  - action: script.benachrichtigung_loschen
+                    data:
+                      notify_tag: "{{ notify_tag }}"
+                    alias: "Benachrichtigung löschen"
+              - conditions:
+                  - condition: template
                     value_template: "{{ action == 'dock' }}"
                 sequence:
                   - service: vacuum.return_to_base
@@ -239,6 +336,14 @@ action:
           - condition: trigger
             id: vacuum_started
         sequence:
+          - alias: "Merker 'Saugen offen' zurücksetzen"
+            if:
+              - condition: template
+                value_template: "{{ pending_helper != '' }}"
+            then:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: "{{ pending_helper }}"
           - service: script.benachrichtigung_senden
             data:
               notify_title: "{{ vacuum_friendly_name }} reinigt"
