@@ -1,6 +1,6 @@
 blueprint:
   source_url: "https://raw.githubusercontent.com/tefracky/homeassistant-blueprints/refs/heads/blueprints/automations/vacuum.yaml"
-  name: Staubsauger-Zeitplan mit Benachrichtigungssteuerung
+  name: Staubsauger-Zeitplan mit Benachrichtigungssteuerung (v1.2)
   description: >
     🧹 **Staubsauger-Zeitplan mit Benachrichtigungssteuerung & Urlaubsmodus**
 
@@ -40,7 +40,7 @@ blueprint:
     - [Scheduler-Integration](https://github.com/nielsfaber/scheduler-component) (HACS)
     - [Scheduler-Card](https://github.com/nielsfaber/scheduler-card) (HACS - optional, aber empfohlen)
     - Ein `input_boolean` als Schalter für den Urlaubsmodus.
-    - Zeitplan mit `input_button`, in dessen Name der Reinigungsmodus steckt (z. B. `input_button.staubsauger_unten_starten_turbo`)
+    - Zeitplan mit `input_button`, in dessen Name der Reinigungsmodus steckt (z. B. `input_button.staubsauger_keller_starten_turbo`)
     - Staubsauger mit Unterstützung für `fan_speed` (z. B. Roborock)
 
 
@@ -57,7 +57,6 @@ blueprint:
       selector:
         entity:
           domain: vacuum
-          integration: roborock
     trigger_button:
       name: Zeitplan-Trigger
       description: Die Button-Entität deines Zeitplans, der vom Scheduler ausgelöst wird.
@@ -67,7 +66,7 @@ blueprint:
           multiple: true
     notify_tag:
       name: Benachrichtigungstag
-      description: "Der Tag, der für Benachrichtigungen verwendet wird (z. B. 'roborock_unten' oder 'roborock_oben')."
+      description: "Der Tag, der für Benachrichtigungen verwendet wird (z. B. 'staubsauger_keller' oder 'staubsauger_dach')."
       selector:
         text:
     pending_helper:
@@ -100,24 +99,28 @@ variables:
   notify_tag: !input notify_tag
   pending_helper: !input pending_helper
   reminder_hours: !input reminder_hours
+  # v1.2: Modus aus der Button-ID (…_starten_<modus>) wird auf die Saugstufen des
+  # jeweiligen Saugers übersetzt (Roborock quiet/balanced/turbo/max, Dreame
+  # silent/standard/strong/turbo, Xiaomi Silent/Standard/Medium/Turbo).
+  mode_key: >
+    {% if trigger is defined and trigger.entity_id is defined and trigger.entity_id is string
+          and trigger.entity_id.startswith("input_button.") and "_starten_" in trigger.entity_id %}
+      {{ trigger.entity_id.split("_starten_")[-1] }}
+    {% else %}none{% endif %}
   suction_mode: >
-    {% set result = state_attr(vacuum_entity_id, 'fan_speed') %}
-    {% if trigger.entity_id is defined and trigger.entity_id.startswith("input_button.") and "_starten_" in trigger.entity_id %}
-      {# Modus steht am Ende der Button-ID, z. B. input_button.staubsauger_unten_starten_maximum #}
-      {% set modi = {"leise": "quiet", "ausgeglichen": "balanced", "turbo": "turbo", "maximum": "max", "aus": "off"} %}
-      {% set result = modi.get(trigger.entity_id.split("_starten_")[-1], result) %}
-    {% endif %}
-    {{ result }}
-  suction_mode_name: >
-    {% set suction_mapping = {
-      "off": "Aus",
-      "quiet": "Leise",
-      "balanced": "Ausgewogen",
-      "turbo": "Turbo",
-      "max": "Maximum",
-      "custom": "Benutzerdefiniert"
+    {% set liste = state_attr(vacuum_entity_id, 'fan_speed_list') or [] %}
+    {% set kandidaten = {
+      "leise": ["quiet", "silent", "Silent", "Quiet"],
+      "ausgeglichen": ["balanced", "standard", "Standard", "Balanced"],
+      "turbo": ["strong", "Medium", "turbo", "Turbo"],
+      "maximum": ["max", "Max", "turbo", "Turbo"],
+      "aus": ["off"]
     } %}
-    {{ suction_mapping.get(suction_mode, "Ungültig (" ~ suction_mode ~ ")") }}
+    {% set treffer = kandidaten.get(mode_key, []) | select('in', liste) | list %}
+    {{ treffer[0] if treffer else state_attr(vacuum_entity_id, 'fan_speed') }}
+  suction_mode_name: >
+    {% set namen = {"leise": "Leise", "ausgeglichen": "Ausgeglichen", "turbo": "Turbo", "maximum": "Maximum", "aus": "Aus"} %}
+    {{ namen.get(mode_key, suction_mode | string) }}
 
 triggers:
   - alias: "Erinnerung: jede volle Stunde prüfen"
