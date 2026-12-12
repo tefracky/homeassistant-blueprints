@@ -12,6 +12,13 @@ blueprint:
     und `arbeit`). Die Blueprint-Inputs sind nur noch Reserve. Beim Aufruf kann über das Feld
     `notify_devices` eine eigene Geräteliste übergeben werden.
 
+    ## **Version 2.3**
+
+    - 🐞 **Löschen-Knopf bei Aufruf per `script.turn_on`**
+      - Bei `script.turn_on` setzt Home Assistant die Feld-Standardwerte nicht. Mit `sticky` war der Titel
+        des Löschen-Knopfs dann `Undefined`, die Daten wurden kein gültiges Dict und das Senden scheiterte
+        ("expected dict at 'data'"). `action_button_delete` hat jetzt einen eigenen Standardwert.
+
     ## **Version 2.2**
 
     - 🧭 **Geräteliste zentral**
@@ -299,6 +306,7 @@ sequence:
       notify_persistent: "{{ notify_persistent | default(true) }}"
       notify_icon: "{{ notify_icon | default('') }}"
       notify_icon_color: "{{ notify_icon_color | default('') }}"
+      action_button_delete: "{{ action_button_delete | default('Löschen') }}"
       device_message_data: |-
         {% set message = namespace(data={}) %}  {% set actions = [] %}
         {% set message.data = message.data | combine({'car_ui': true}) %}
